@@ -1,7 +1,4 @@
-.gocache/
-.gomodcache/
-.gopath/
-.gotmp/
+/target/
 .tmp/
 dist/
 *.exe

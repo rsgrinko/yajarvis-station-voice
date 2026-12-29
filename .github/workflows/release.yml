@@ -13,24 +13,36 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: stable
-          cache: false
-      - name: Build arm64 and armv7
+      - name: Prepare Rust and cross-compilers
         run: |
           set -euo pipefail
-          mkdir -p dist/arm64 dist/armv7
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/arm64/station-voice .
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags="-s -w" -o dist/armv7/station-voice .
-          for arch in arm64 armv7; do
-            jq --arg a "$arch" '.arch = $a' plugin.json > "dist/$arch/plugin.json"
-            (cd "dist/$arch" && zip -q -r "../../jarvis-plugin-$arch.zip" .)
-          done
+          rustup toolchain install 1.97.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.97.1
+          python3 build.py --check-version "$GITHUB_REF_NAME"
+          rustup target add aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf
+          cargo install cargo-zigbuild --version 0.25.1 --locked
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install ziglang==0.17.1
+          curl --fail --location --retry 3 https://github.com/upx/upx/releases/download/v5.3.1/upx-5.3.1-amd64_linux.tar.xz -o upx.tar.xz
+          echo "a559745c9de96101f77cab4a71c396556181b748fcade73e51cc5a6268dcecad  upx.tar.xz" | sha256sum -c -
+          tar -xJf upx.tar.xz
+          echo "$PWD/upx-5.3.1-amd64_linux" >> "$GITHUB_PATH"
+      - name: Test and package both architectures
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets --all-features -- -D warnings
+          cargo test --locked
+          cargo test --locked --release
+          "$RUNNER_TEMP/zig/bin/python" build.py
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          notes=(--generate-notes)
+          file="docs/releases/${GITHUB_REF_NAME}.md"
+          if [[ -s "$file" ]]; then
+            notes=(--notes-file "$file")
+          fi
           gh release create "${GITHUB_REF_NAME}" \
-            jarvis-plugin-arm64.zip jarvis-plugin-armv7.zip \
-            --title "${GITHUB_REF_NAME}" --generate-notes
+            dist/jarvis-plugin-arm64.zip dist/jarvis-plugin-armv7.zip \
+            --title "${GITHUB_REF_NAME}" "${notes[@]}"
